@@ -301,6 +301,7 @@ bool pstore_is_mounted(void)
 }
 
 #ifdef CONFIG_PSTORE_LAST_KMSG
+
 static char *console_buffer;
 static ssize_t console_bufsize;
 
@@ -426,7 +427,7 @@ int pstore_mkfile(struct dentry *root, struct pstore_record *record)
 
 #ifdef CONFIG_PSTORE_LAST_KMSG
 	if (record->type == PSTORE_TYPE_CONSOLE) {
-		console_buffer = record->buf;
+		console_buffer = private->record->buf;
 		console_bufsize = size;
 	}
 #endif
@@ -516,7 +517,6 @@ static struct file_system_type pstore_fs_type = {
 int __init pstore_init_fs(void)
 {
 	int err;
-
 #ifdef CONFIG_PSTORE_LAST_KMSG
 	struct proc_dir_entry *last_kmsg_entry = NULL;
 #endif
@@ -532,12 +532,12 @@ int __init pstore_init_fs(void)
 
 #ifdef CONFIG_PSTORE_LAST_KMSG
 	last_kmsg_entry = proc_create_data("last_kmsg", S_IFREG | S_IRUGO,
-				NULL, &last_kmsg_fops, NULL);
+			NULL, &last_kmsg_fops, NULL);
 	if (!last_kmsg_entry) {
 		pr_err("Failed to create last_kmsg\n");
+		goto out;
 	}
 #endif
-
 out:
 	return err;
 }

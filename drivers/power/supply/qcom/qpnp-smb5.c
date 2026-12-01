@@ -1789,6 +1789,19 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 		val->intval = chg->sw_jeita_enabled;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		if (!strncmp(current->comm, "healthd", 7)) {
+			rc = smblib_get_prop_usb_online(chg, val);
+			if (val->intval) {
+				rc = smblib_get_prop_usb_voltage_now(chg, val);
+				break;
+			}
+
+			rc = smblib_get_prop_dc_online(chg, val);
+			if (val->intval) {
+				rc = smblib_get_prop_dc_voltage_now(chg, val);
+				break;
+			}
+		}
 		rc = smblib_get_prop_from_bms(chg,
 				POWER_SUPPLY_PROP_VOLTAGE_NOW, val);
 		break;
@@ -2664,8 +2677,9 @@ static int smb5_init_connector_type(struct smb_charger *chg)
 	 */
 	if (chg->chg_param.smb_version == PMI632_SUBTYPE) {
 		schgm_flash_init(chg);
-		smblib_rerun_apsd_if_required(chg);
 	}
+
+	smblib_rerun_apsd_if_required(chg);
 
 	return 0;
 

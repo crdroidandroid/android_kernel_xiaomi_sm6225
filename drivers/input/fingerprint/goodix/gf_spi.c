@@ -63,7 +63,7 @@
 #define VER_MINOR	2
 #define PATCH_LEVEL 1
 
-#define WAKELOCK_HOLD_TIME 2000	/* in ms */
+#define WAKELOCK_HOLD_TIME 1000	/* in ms */
 #define FP_UNLOCK_REJECTION_TIMEOUT (WAKELOCK_HOLD_TIME - 500)
 
 #define GF_SPIDEV_NAME	   "goodix,fingerprint"
@@ -914,6 +914,7 @@ static struct platform_driver gf_driver = {
 		.name = GF_DEV_NAME,
 		.owner = THIS_MODULE,
 		.of_match_table = gx_match_table,
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = gf_probe,
 	.remove = gf_remove,

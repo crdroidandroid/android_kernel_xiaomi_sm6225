@@ -39,10 +39,18 @@
 #define DEFAULT_PANEL_PREFILL_LINES	25
 #define MIN_PREFILL_LINES      35
 
-extern void lcd_esd_enable(bool on);
-
 #ifdef CONFIG_TARGET_PROJECT_K7T
+extern void lcd_esd_enable(bool on);
 static bool screen_on = true;
+#endif
+
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+static bool lcd_reset_keep_high;
+void set_lcd_reset_gpio_keep_high(bool en)
+{
+	lcd_reset_keep_high = en;
+}
+EXPORT_SYMBOL(set_lcd_reset_gpio_keep_high);
 #endif
 
 enum dsi_dsc_ratio_type {
@@ -272,6 +280,24 @@ static int dsi_panel_gpio_request(struct dsi_panel *panel)
 		}
 	}
 
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+    if (gpio_is_valid(r_config->lcm_enp_gpio)) {
+		rc = gpio_request(r_config->lcm_enp_gpio, "lcm_enp_gpio");
+		if (rc) {
+			DSI_ERR("lcm:  request for lcm_enp_gpio failed, rc=%d\n", rc);
+			goto error_release_disp_enp;
+		}
+	}
+
+	if (gpio_is_valid(r_config->lcm_enn_gpio)) {
+		rc = gpio_request(r_config->lcm_enn_gpio, "lcm_enn_gpio");
+		if (rc) {
+			DSI_ERR("lcm: request for lcm_enn_gpio failed, rc=%d\n", rc);
+			goto error_release_disp_enn;
+		}
+	}
+#endif
+
 	if (gpio_is_valid(r_config->disp_en_gpio)) {
 		rc = gpio_request(r_config->disp_en_gpio, "disp_en_gpio");
 		if (rc) {
@@ -310,6 +336,14 @@ static int dsi_panel_gpio_request(struct dsi_panel *panel)
 error_release_mode_sel:
 	if (gpio_is_valid(panel->bl_config.en_gpio))
 		gpio_free(panel->bl_config.en_gpio);
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+error_release_disp_enn:
+		if (gpio_is_valid(r_config->lcm_enn_gpio))
+			gpio_free(r_config->lcm_enn_gpio);
+error_release_disp_enp:
+		if (gpio_is_valid(r_config->lcm_enp_gpio))
+			gpio_free(r_config->lcm_enp_gpio);
+#endif
 error_release_disp_en:
 	if (gpio_is_valid(r_config->disp_en_gpio))
 		gpio_free(r_config->disp_en_gpio);
@@ -327,13 +361,16 @@ static int dsi_panel_gpio_release(struct dsi_panel *panel)
 
 	if (gpio_is_valid(r_config->reset_gpio))
 		gpio_free(r_config->reset_gpio);
-
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	if (gpio_is_valid(r_config->lcm_enn_gpio))
+		gpio_free(r_config->lcm_enn_gpio);
+	if (gpio_is_valid(r_config->lcm_enp_gpio))
+		gpio_free(r_config->lcm_enp_gpio);
+#endif
 	if (gpio_is_valid(r_config->disp_en_gpio))
 		gpio_free(r_config->disp_en_gpio);
-
 	if (gpio_is_valid(panel->bl_config.en_gpio))
 		gpio_free(panel->bl_config.en_gpio);
-
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_free(panel->reset_config.lcd_mode_sel_gpio);
 
@@ -360,7 +397,6 @@ int dsi_panel_trigger_esd_attack(struct dsi_panel *panel)
 
 	if (gpio_is_valid(r_config->reset_gpio)) {
 		gpio_set_value(r_config->reset_gpio, 0);
-		SDE_EVT32(SDE_EVTLOG_FUNC_CASE1);
 		DSI_INFO("GPIO pulled low to simulate ESD\n");
 		return 0;
 	}
@@ -382,6 +418,7 @@ static int dsi_panel_reset(struct dsi_panel *panel)
 		}
 	}
 	usleep_range(10000, 10010);
+
 	if (r_config->count) {
 		rc = gpio_direction_output(r_config->reset_gpio,
 			r_config->sequence[0].level);
@@ -458,10 +495,62 @@ static int dsi_panel_set_pinctrl_state(struct dsi_panel *panel, bool enable)
 	return rc;
 }
 
+static int dsi_panel_lcd_bias_on(struct dsi_panel *panel)
+{
+	int rc = 0;
+	DSI_INFO("lcm: [%s] enter\n", panel->name);
+	if (gpio_is_valid(panel->reset_config.lcm_enp_gpio)) {
+		rc = gpio_direction_output(panel->reset_config.lcm_enp_gpio, 1);
+		if (rc) {
+			DSI_ERR("lcm: unable to set dir for lcm_enp_gpio rc=%d\n", rc);
+		}
+	}
+
+	udelay(2000);
+	if (gpio_is_valid(panel->reset_config.lcm_enn_gpio)) {
+		rc = gpio_direction_output(panel->reset_config.lcm_enn_gpio, 1);
+		if (rc) {
+			DSI_ERR("lcm: unable to set dir for lcm_enn_gpio rc=%d\n", rc);
+		}
+	}
+
+	return rc;
+}
 
 static int dsi_panel_power_on(struct dsi_panel *panel)
 {
 	int rc = 0;
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	udelay(1000);
+		rc = dsi_panel_lcd_bias_on(panel);
+		if (rc) {
+			DSI_ERR("[%s] failed to reset panel, rc=%d\n", panel->name, rc);
+			goto error_disable_lcm_gpio;
+		}
+	udelay(3000);
+
+	if (panel->reset_config.fts_reset_seq) {
+		if (gpio_is_valid(panel->reset_config.reset_gpio)) {
+			DSI_INFO("set reset gpio to 1\n");
+			gpio_set_value(panel->reset_config.reset_gpio, 1);
+		}
+
+		usleep_range(5000, 6000);
+		if (gpio_is_valid(panel->reset_config.reset_gpio)) {
+			DSI_INFO("set reset gpio to 0\n");
+			gpio_set_value(panel->reset_config.reset_gpio, 0);
+		}
+
+		usleep_range(5000, 6000);
+		if (gpio_is_valid(panel->reset_config.reset_gpio)) {
+			DSI_INFO("set reset gpio to 1\n");
+			gpio_set_value(panel->reset_config.reset_gpio, 1);
+		}
+
+		msleep(35);
+	}
+#endif
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	int power_status = DRM_PANEL_BLANK_UNBLANK;
 	struct drm_panel_notifier notifier_data;
 
@@ -477,13 +566,15 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed to set pinctrl, rc=%d\n", panel->name, rc);
 		goto error_disable_vregs;
 	}
-
+#endif
 	rc = dsi_panel_reset(panel);
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	notifier_data.data = &power_status;
 	notifier_data.refresh_rate = 90;
 	notifier_data.id = 1;
 	DSI_INFO("[%s]: dsi panel power on\n", __func__);
 	drm_panel_notifier_call_chain(&panel->drm_panel, DRM_PANEL_EVENT_BLANK, &notifier_data);
+#endif
 	if (rc) {
 		DSI_ERR("[%s] failed to reset panel, rc=%d\n", panel->name, rc);
 		goto error_disable_gpio;
@@ -494,31 +585,62 @@ static int dsi_panel_power_on(struct dsi_panel *panel)
 error_disable_gpio:
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
-
 	if (gpio_is_valid(panel->bl_config.en_gpio))
 		gpio_set_value(panel->bl_config.en_gpio, 0);
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+error_disable_lcm_gpio:
+	if (gpio_is_valid(panel->reset_config.lcm_enp_gpio))
+		gpio_set_value(panel->reset_config.lcm_enp_gpio, 0);
 
+	if (gpio_is_valid(panel->reset_config.lcm_enn_gpio))
+		gpio_set_value(panel->reset_config.lcm_enn_gpio, 0);
+#endif
 	(void)dsi_panel_set_pinctrl_state(panel, false);
-
+#ifdef CONFIG_TARGET_PROJECT_K7T
 error_disable_vregs:
 	(void)dsi_pwr_enable_regulator(&panel->power_info, false);
-
+#endif /* end */
 exit:
 	return rc;
+}
+
+int dsi_panel_lcd_bias_off(struct dsi_panel *panel)
+{
+	if (gpio_is_valid(panel->reset_config.lcm_enn_gpio)) {
+		gpio_set_value(panel->reset_config.lcm_enn_gpio, 0);
+	}
+
+	udelay(6000);
+	if (gpio_is_valid(panel->reset_config.lcm_enp_gpio)) {
+		gpio_set_value(panel->reset_config.lcm_enp_gpio, 0);
+	}
+	return 0;
 }
 
 static int dsi_panel_power_off(struct dsi_panel *panel)
 {
 	int rc = 0;
 
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	usleep_range(11000, 11010);
-
+#endif
 	if (gpio_is_valid(panel->reset_config.disp_en_gpio))
 		gpio_set_value(panel->reset_config.disp_en_gpio, 0);
 
-	if (gpio_is_valid(panel->reset_config.reset_gpio) &&
-					!panel->reset_gpio_always_on)
-		gpio_set_value(panel->reset_config.reset_gpio, 0);
+    if (gpio_is_valid(panel->reset_config.reset_gpio) &&
+				!panel->reset_gpio_always_on) {
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+        if (lcd_reset_keep_high) {
+            gpio_set_value(panel->reset_config.reset_gpio, 1);
+        } else {
+            gpio_set_value(panel->reset_config.reset_gpio, 0);
+            msleep(3);
+		    dsi_panel_lcd_bias_off(panel);
+		}
+#else
+        gpio_set_value(panel->reset_config.reset_gpio, 0);
+#endif
+	}
 
 	if (gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
 		gpio_set_value(panel->reset_config.lcd_mode_sel_gpio, 0);
@@ -562,7 +684,6 @@ static int dsi_panel_tx_cmd_set(struct dsi_panel *panel,
 	cmds = mode->priv_info->cmd_sets[type].cmds;
 	count = mode->priv_info->cmd_sets[type].count;
 	state = mode->priv_info->cmd_sets[type].state;
-	SDE_EVT32(type, state, count);
 
 	if (count == 0) {
 		DSI_DEBUG("[%s] No commands to be sent for state(%d)\n",
@@ -688,7 +809,14 @@ static int dsi_panel_update_backlight(struct dsi_panel *panel,
 
 	dsi = &panel->mipi_device;
 	bl = &panel->bl_config;
-
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	// from https://github.com/MiCode/vendor_opensource_display-drivers/blob/xun-t-oss/msm/dsi/dsi_panel.c
+	//bl_lvl = bl_lvl * 9 / 10;
+	if (panel->bl_config.bl_move_high_8b) {
+        	bl_lvl = bl_lvl << 5;
+		bl_lvl = (((bl_lvl & 0xff00)) | ((bl_lvl & 0xe0) >> 4));
+	}
+#endif
 	if (panel->bl_config.bl_inverted_dbv)
 		bl_lvl = (((bl_lvl & 0xff) << 8) | (bl_lvl >> 8));
 
@@ -1278,7 +1406,7 @@ static int dsi_panel_parse_misc_host_config(struct dsi_host_common_cfg *host,
 					    struct dsi_parser_utils *utils,
 					    const char *name)
 {
-	u32 val = 0;
+	u32 val = 0, line_no = 0, window = 0;
 	int rc = 0;
 	bool panel_cphy_mode = false;
 
@@ -1314,6 +1442,22 @@ static int dsi_panel_parse_misc_host_config(struct dsi_host_common_cfg *host,
 	host->phy_type = panel_cphy_mode ? DSI_PHY_TYPE_CPHY
 						: DSI_PHY_TYPE_DPHY;
 
+	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-dma-schedule-line",
+				  &line_no);
+	if (rc)
+		host->dma_sched_line = 0;
+	else
+		host->dma_sched_line = line_no;
+
+	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-dma-schedule-window",
+				  &window);
+	if (rc)
+		host->dma_sched_window = 0;
+	else
+		host->dma_sched_window = window;
+
+	DSI_DEBUG("[%s] DMA scheduling parameters Line: %d Window: %d\n", name,
+			host->dma_sched_line, host->dma_sched_window);
 	return 0;
 }
 
@@ -1648,7 +1792,6 @@ static int dsi_panel_parse_video_host_config(struct dsi_video_engine_cfg *cfg,
 	const char *traffic_mode;
 	u32 vc_id = 0;
 	u32 val = 0;
-	u32 line_no = 0;
 
 	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-h-sync-pulse", &val);
 	if (rc) {
@@ -1709,17 +1852,6 @@ static int dsi_panel_parse_video_host_config(struct dsi_video_engine_cfg *cfg,
 		cfg->vc_id = 0;
 	} else {
 		cfg->vc_id = vc_id;
-	}
-
-	rc = utils->read_u32(utils->data, "qcom,mdss-dsi-dma-schedule-line",
-				  &line_no);
-	if (rc) {
-		DSI_DEBUG("[%s] set default dma scheduling line no\n", name);
-		cfg->dma_sched_line = 0x1;
-		/* do not fail since we have default value */
-		rc = 0;
-	} else {
-		cfg->dma_sched_line = line_no;
 	}
 
 error:
@@ -1904,11 +2036,17 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-post-mode-switch-on-command",
 	"qcom,mdss-dsi-qsync-on-commands",
 	"qcom,mdss-dsi-qsync-off-commands",
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	"qcom,mdss-dsi-dispparam-cabc-ui-on-command",
+	"qcom,mdss-dsi-dispparam-cabc-still-on-command",
+	"qcom,mdss-dsi-dispparam-cabc-movice-on-command",
+	"qcom,mdss-dsi-dispparam-cabc-off-command",
+#endif
+        "qcom,mdss-dsi-dispparam-hbm-on-command",
+        "qcom,mdss-dsi-dispparam-hbm-off-command",
 #ifdef CONFIG_TARGET_PROJECT_K7T
 	"qcom,mdss-dsi-doze-hbm-command",
 	"qcom,mdss-dsi-doze-lbm-command",
-	"qcom,mdss-dsi-dispparam-hbm-on-command",
-	"qcom,mdss-dsi-dispparam-hbm-off-command",
 	"qcom,mdss-dsi-hbm1-on-command",
 	"qcom,mdss-dsi-hbm2-on-command",
 	"qcom,mdss-dsi-dispparam-bc-90hz-command",
@@ -1940,11 +2078,17 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-post-mode-switch-on-command-state",
 	"qcom,mdss-dsi-qsync-on-commands-state",
 	"qcom,mdss-dsi-qsync-off-commands-state",
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	"qcom,mdss-dsi-dispparam-cabc-ui-on-command-status",
+	"qcom,mdss-dsi-dispparam-cabc-still-on-command-status",
+	"qcom,mdss-dsi-dispparam-cabc-movice-on-command-status",
+	"qcom,mdss-dsi-dispparam-cabc-off-command-status",
+#endif
+        "qcom,mdss-dsi-dispparam-hbm-on-command-state",
+        "qcom,mdss-dsi-dispparam-hbm-off-command-state",
 #ifdef CONFIG_TARGET_PROJECT_K7T
 	"qcom,mdss-dsi-doze-hbm-command-state",
 	"qcom,mdss-dsi-doze-lbm-command-state",
-	"qcom,mdss-dsi-dispparam-hbm-on-command-state",
-	"qcom,mdss-dsi-dispparam-hbm-off-command-state",
 	"qcom,mdss-dsi-hbm1-on-command-state",
 	"qcom,mdss-dsi-hbm2-on-command-state",
 	"qcom,mdss-dsi-dispparam-bc-90hz-command-state",
@@ -1952,7 +2096,7 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 #endif
 };
 
-static int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
+int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
 {
 	const u32 cmd_set_min_size = 7;
 	u32 count = 0;
@@ -1976,7 +2120,7 @@ static int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
 	return 0;
 }
 
-static int dsi_panel_create_cmd_packets(const char *data,
+int dsi_panel_create_cmd_packets(const char *data,
 					u32 length,
 					u32 count,
 					struct dsi_cmd_desc *cmd)
@@ -2021,7 +2165,7 @@ error_free_payloads:
 	return rc;
 }
 
-static void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set)
+void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set)
 {
 	u32 i = 0;
 	struct dsi_cmd_desc *cmd;
@@ -2032,12 +2176,12 @@ static void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set)
 	}
 }
 
-static void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set)
+void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set)
 {
 	kfree(set->cmds);
 }
 
-static int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
+int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
 					u32 packet_count)
 {
 	u32 size;
@@ -2346,7 +2490,6 @@ static int dsi_panel_parse_gpios(struct dsi_panel *panel)
 		DSI_ERR("[%s] failed get reset gpio, rc=%d\n", panel->name, rc);
 		goto error;
 	}
-
 	panel->reset_config.disp_en_gpio = utils->get_named_gpio(utils->data,
 						"qcom,5v-boost-gpio",
 						0);
@@ -2361,7 +2504,24 @@ static int dsi_panel_parse_gpios(struct dsi_panel *panel)
 				 panel->name, rc);
 		}
 	}
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+    panel->reset_config.lcm_enp_gpio = utils->get_named_gpio(utils->data,
+						"qcom,lcm-enp-gpio", 0);
+	if (!gpio_is_valid(panel->reset_config.lcm_enp_gpio)) {
+		DSI_ERR("lcm: [%s] project qcom,lcm-enp-gpio is not set, rc=%d\n",
+			 panel->name, rc);
+	}
 
+	panel->reset_config.lcm_enn_gpio = utils->get_named_gpio(utils->data,
+						"qcom,lcm-enn-gpio", 0);
+	if (!gpio_is_valid(panel->reset_config.lcm_enn_gpio)) {
+		DSI_ERR("lcm: [%s] project qcom,lcm-enn-gpio is not set, rc=%d\n",
+			 panel->name, rc);
+	}
+
+	panel->reset_config.fts_reset_seq = utils->read_bool(utils->data,
+					"qcom,mdss-dsi-focaltech-reset-sequence");
+#endif
 	panel->reset_config.lcd_mode_sel_gpio = utils->get_named_gpio(
 		utils->data, mode_set_gpio_name, 0);
 	if (!gpio_is_valid(panel->reset_config.lcd_mode_sel_gpio))
@@ -2512,7 +2672,10 @@ static int dsi_panel_parse_bl_config(struct dsi_panel *panel)
 
 	panel->bl_config.bl_inverted_dbv = utils->read_bool(utils->data,
 		"qcom,mdss-dsi-bl-inverted-dbv");
-
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	panel->bl_config.bl_move_high_8b = utils->read_bool(utils->data,
+		"qcom,mdss-dsi-bl-move-high-8b");
+#endif
 	if (panel->bl_config.type == DSI_BACKLIGHT_PWM) {
 		rc = dsi_panel_parse_bl_pwm_config(panel);
 		if (rc) {
@@ -3383,6 +3546,7 @@ static int dsi_panel_parse_esd_config(struct dsi_panel *panel)
 	esd_config = &panel->esd_config;
 	esd_config->status_mode = ESD_MODE_MAX;
 
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	/* esd-err-flag method will be prefered */
 	esd_config->esd_err_irq_gpio = of_get_named_gpio(panel->panel_of_node,
 		 			"qcom,esd-err-irq-gpio", 0);
@@ -3403,7 +3567,7 @@ static int dsi_panel_parse_esd_config(struct dsi_panel *panel)
 
 		return 0;
 	}
-
+#endif
 	esd_config->esd_enabled = utils->read_bool(utils->data,
 		"qcom,esd-check-enabled");
 
@@ -3489,7 +3653,9 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	struct dsi_parser_utils *utils;
 	const char *panel_physical_type;
 	int rc = 0;
-
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	bool dispparam_enabled = false;
+#endif
 	panel = kzalloc(sizeof(*panel), GFP_KERNEL);
 	if (!panel)
 		return ERR_PTR(-ENOMEM);
@@ -3514,6 +3680,19 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 				"qcom,mdss-dsi-panel-physical-type", NULL);
 	if (panel_physical_type && !strcmp(panel_physical_type, "oled"))
 		panel->panel_type = DSI_DISPLAY_PANEL_TYPE_OLED;
+
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	dispparam_enabled = utils->read_bool(utils->data,
+				"qcom,dispparam-enabled");
+
+	if (dispparam_enabled) {
+		//pr_debug("[LCD]%s:%d Dispparam enabled.\n", __func__, __LINE__);
+		panel->dispparam_enabled = true;
+	} else {
+		//pr_debug("[LCD]%s:%d Dispparam disabled.\n", __func__, __LINE__);
+		panel->dispparam_enabled = false;
+	}
+#endif
 	rc = dsi_panel_parse_host_config(panel);
 	if (rc) {
 		DSI_ERR("failed to parse host configuration, rc=%d\n",
@@ -3599,6 +3778,12 @@ struct dsi_panel *dsi_panel_get(struct device *parent,
 	rc = drm_panel_add(&panel->drm_panel);
 	if (rc)
 		goto error;
+
+	#ifdef CONFIG_TARGET_PROJECT_C3Q
+	else { /* Because node in nvt_ts failed to count>0 */
+		lcd_active_panel = &panel->drm_panel;
+	}
+	#endif
 
 	mutex_init(&panel->panel_lock);
 
@@ -3708,7 +3893,7 @@ int dsi_panel_drv_init(struct dsi_panel *panel,
 	if (rc) {
 		DSI_ERR("[%s] failed to request gpios, rc=%d\n", panel->name,
 		       rc);
-		goto error_pinctrl_deinit;
+		goto error_gpio_request;
 	}
 
 	rc = dsi_panel_bl_register(panel);
@@ -3728,10 +3913,14 @@ int dsi_panel_drv_init(struct dsi_panel *panel,
 
 	goto exit;
 
+error_gpio_request:
+	(void)dsi_panel_gpio_request(panel);
 error_gpio_release:
 	(void)dsi_panel_gpio_release(panel);
+#ifdef CONFIG_TARGET_PROJECT_K7T
 error_pinctrl_deinit:
 	(void)dsi_panel_pinctrl_deinit(panel);
+#endif
 error_vreg_put:
 	(void)dsi_panel_vreg_put(panel);
 exit:
@@ -3759,12 +3948,10 @@ int dsi_panel_drv_deinit(struct dsi_panel *panel)
 	if (rc)
 		DSI_ERR("[%s] failed to release gpios, rc=%d\n", panel->name,
 		       rc);
-
 	rc = dsi_panel_pinctrl_deinit(panel);
 	if (rc)
 		DSI_ERR("[%s] failed to deinit gpios, rc=%d\n", panel->name,
 		       rc);
-
 	rc = dsi_panel_vreg_put(panel);
 	if (rc)
 		DSI_ERR("[%s] failed to put regs, rc=%d\n", panel->name, rc);
@@ -4508,7 +4695,6 @@ int dsi_panel_send_roi_dcs(struct dsi_panel *panel, int ctrl_idx,
 	}
 	DSI_DEBUG("[%s] send roi x %d y %d w %d h %d\n", panel->name,
 			roi->x, roi->y, roi->w, roi->h);
-	SDE_EVT32(roi->x, roi->y, roi->w, roi->h);
 
 	mutex_lock(&panel->panel_lock);
 
@@ -4657,6 +4843,13 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	if (panel->hbm_mode)
 		dsi_panel_apply_hbm_mode(panel);
 
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	if (panel->dispparam_enabled) {
+		if (panel->cabc_mode)
+			dsi_panel_apply_cabc_mode(panel);
+	}
+#endif
+
 	mutex_lock(&panel->panel_lock);
 
 	rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_ON);
@@ -4665,6 +4858,7 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		       panel->name, rc);
 	else
 		panel->panel_initialized = true;
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	DSI_INFO("[%s]: dsi panel send DSI_CMD_SET_ON\n", __func__);
 	if (panel->cur_mode->timing.refresh_rate == 90) {
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_BC_90HZ);
@@ -4676,6 +4870,7 @@ int dsi_panel_enable(struct dsi_panel *panel)
 			DSI_INFO("%s: refresh_rate = %d\n", __func__, panel->cur_mode->timing.refresh_rate);
 		}
 	}
+#endif
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
@@ -4797,8 +4992,10 @@ error:
 int dsi_panel_post_unprepare(struct dsi_panel *panel)
 {
 	int rc = 0;
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	int power_status = DRM_PANEL_BLANK_POWERDOWN;
 	struct drm_panel_notifier notifier_data;
+#endif
 
 	if (!panel) {
 		DSI_ERR("invalid params\n");
@@ -4814,11 +5011,13 @@ int dsi_panel_post_unprepare(struct dsi_panel *panel)
 		goto error;
 	}
 
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	notifier_data.data = &power_status;
 	notifier_data.refresh_rate = 90;
 	notifier_data.id = 1;
 	DSI_INFO("[%s]: dsi panel power off\n", __func__);
 	drm_panel_notifier_call_chain(&panel->drm_panel, DRM_PANEL_EARLY_EVENT_BLANK, &notifier_data);
+#endif
 
 error:
 	mutex_unlock(&panel->panel_lock);
@@ -4826,6 +5025,7 @@ error:
 }
 
 
+#ifdef CONFIG_TARGET_PROJECT_K7T
 void dsi_set_backlight_control(struct dsi_panel *panel,
 			 struct dsi_display_mode *adj_mode)
 {
@@ -4860,6 +5060,7 @@ void dsi_set_backlight_control(struct dsi_panel *panel,
 
 	return;
 }
+#endif
 
 int dsi_panel_apply_hbm_mode(struct dsi_panel *panel)
 {
@@ -4940,4 +5141,31 @@ static void __exit dsi_panel_dc_dim_exit(void)
 
 module_init(dsi_panel_dc_dim_init);
 module_exit(dsi_panel_dc_dim_exit);
+#endif
+
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+int dsi_panel_apply_cabc_mode(struct dsi_panel *panel)
+{
+	static const enum dsi_cmd_set_type type_map[] = {
+		DSI_CMD_SET_DISP_CABC_OFF,
+		DSI_CMD_SET_DISP_CABC_UI_ON,
+		DSI_CMD_SET_DISP_CABC_STILL_ON,
+		DSI_CMD_SET_DISP_CABC_MOVIE_ON
+	};
+
+	enum dsi_cmd_set_type type;
+	int rc;
+
+	if (panel->cabc_mode >= 0 &&
+		panel->cabc_mode < ARRAY_SIZE(type_map))
+		type = type_map[panel->cabc_mode];
+	else
+		type = type_map[0];
+
+	mutex_lock(&panel->panel_lock);
+	rc = dsi_panel_tx_cmd_set(panel, type);
+	mutex_unlock(&panel->panel_lock);
+
+	return rc;
+}
 #endif

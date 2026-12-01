@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/types.h>
@@ -33,6 +33,12 @@ int cam_packet_util_get_cmd_mem_addr(int handle, uint32_t **buf_addr,
 
 int cam_packet_util_validate_cmd_desc(struct cam_cmd_buf_desc *cmd_desc)
 {
+
+	if (!cmd_desc) {
+		CAM_ERR(CAM_UTIL, "Invalid cmd desc");
+		return -EINVAL;
+	}
+
 	if ((cmd_desc->length > cmd_desc->size) ||
 		(cmd_desc->mem_handle <= 0)) {
 		CAM_ERR(CAM_UTIL, "invalid cmd arg %d %d %d %d",
@@ -73,6 +79,7 @@ int cam_packet_util_validate_packet(struct cam_packet *packet,
 	pkt_wo_payload = offsetof(struct cam_packet, payload);
 
 	if ((!packet->header.size) ||
+		((size_t)packet->header.size <= pkt_wo_payload) ||
 		((pkt_wo_payload + (size_t)packet->cmd_buf_offset +
 		sum_cmd_desc) > (size_t)packet->header.size) ||
 		((pkt_wo_payload + (size_t)packet->io_configs_offset +
@@ -99,6 +106,12 @@ int cam_packet_util_get_kmd_buffer(struct cam_packet *packet,
 
 	if (!packet || !kmd_buf) {
 		CAM_ERR(CAM_UTIL, "Invalid arg %pK %pK", packet, kmd_buf);
+		return -EINVAL;
+	}
+
+	if (!packet->num_cmd_buf) {
+		CAM_ERR(CAM_UTIL, "Invalid num_cmd_buf = %d",
+			packet->num_cmd_buf);
 		return -EINVAL;
 	}
 
@@ -133,9 +146,14 @@ int cam_packet_util_get_kmd_buffer(struct cam_packet *packet,
 	}
 
 	remain_len -= (size_t)cmd_desc->offset;
-	if ((size_t)packet->kmd_cmd_buf_offset >= remain_len) {
-		CAM_ERR(CAM_UTIL, "Invalid kmd cmd buf offset: %zu",
-			(size_t)packet->kmd_cmd_buf_offset);
+	if ((size_t)packet->kmd_cmd_buf_offset >= remain_len ||
+		(size_t)packet->kmd_cmd_buf_offset >= cmd_desc->size ||
+		(size_t)(cmd_desc->size - packet->kmd_cmd_buf_offset) >=
+		(remain_len - packet->kmd_cmd_buf_offset)) {
+		CAM_ERR(CAM_UTIL,
+			"Invalid kmd cmd buf offset: %d remain_len: %zu cmd offset: %d size: %d length: %d",
+			packet->kmd_cmd_buf_offset, remain_len,
+			cmd_desc->offset, cmd_desc->size, cmd_desc->length);
 		rc = -EINVAL;
 		goto rel_kmd_buf;
 	}
@@ -151,7 +169,7 @@ int cam_packet_util_get_kmd_buffer(struct cam_packet *packet,
 	kmd_buf->cpu_addr   = cpu_addr;
 	kmd_buf->handle     = cmd_desc->mem_handle;
 	kmd_buf->offset     = cmd_desc->offset + packet->kmd_cmd_buf_offset;
-	kmd_buf->size       = cmd_desc->size - cmd_desc->length;
+	kmd_buf->size       = cmd_desc->size - packet->kmd_cmd_buf_offset;
 	kmd_buf->used_bytes = 0;
 
 rel_kmd_buf:
@@ -175,9 +193,6 @@ void cam_packet_dump_patch_info(struct cam_packet *packet,
 	patch_desc = (struct cam_patch_desc *)
 			((uint32_t *) &packet->payload +
 			packet->patch_offset/4);
-
-	CAM_INFO(CAM_UTIL, "Total num of patches : %d",
-		packet->num_patches);
 
 	for (i = 0; i < packet->num_patches; i++) {
 		hdl = cam_mem_is_secure_buf(patch_desc[i].src_buf_hdl) ?

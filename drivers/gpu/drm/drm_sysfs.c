@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 
 /*
  * drm_sysfs.c - Modifications to drm_sysfs_class.c to support
@@ -7,9 +8,6 @@
  * Copyright (c) 2004 Jon Smirl <jonsmirl@gmail.com>
  * Copyright (c) 2003-2004 Greg Kroah-Hartman <greg@kroah.com>
  * Copyright (c) 2003-2004 IBM Corp.
- *
- * This file is released under the GPLv2
- *
  */
 
 #include <linux/device.h>
@@ -260,6 +258,42 @@ static ssize_t panel_info_show(struct device *device,
 	{
 		strncpy(pname_temp, pname+10, 32);
 		pname_temp[33] = '\0';
+		return snprintf(buf, PAGE_SIZE, "panel_name=%s_display\n", pname_temp);
+	}
+	return written;
+}
+#endif
+
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+extern int drm_get_panel_info(struct drm_bridge *bridge, char *name);
+static ssize_t panel_info_show(struct device *device,
+			    struct device_attribute *attr,
+			   char *buf)
+{
+	int written = 0;
+	char pname[128] = {0};
+	char pname_temp[128] = {0};
+	struct drm_connector *connector = NULL;
+	struct drm_encoder *encoder = NULL;
+	struct drm_bridge *bridge = NULL;
+
+	connector = to_drm_connector(device);
+	if (!connector)
+		return written;
+
+	encoder = connector->encoder;
+	if (!encoder)
+		return written;
+
+	bridge = encoder->bridge;
+	if (!bridge)
+		return written;
+
+	written = drm_get_panel_info(bridge, pname);
+	if (written)
+	{
+		strncpy(pname_temp, pname+10, 33);
+		pname_temp[34] = '\0';
 		return snprintf(buf, PAGE_SIZE, "panel_name=%s_display\n", pname_temp);
 	}
 	return written;

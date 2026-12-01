@@ -6,6 +6,9 @@
 
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_atomic.h>
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+#include <linux/pm_wakeup.h>
+#endif
 #include <drm/drm_panel.h>
 #include <linux/notifier.h>
 #include <drm/drm_bridge.h>
@@ -33,6 +36,14 @@ static struct dsi_display_mode_priv_info default_priv_info = {
 	.dsc_enabled = false,
 };
 
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+#define WAIT_RESUME_TIMEOUT 200
+
+struct dsi_bridge *gbridge;
+static struct delayed_work prim_panel_work;
+static atomic_t prim_panel_is_on;
+static struct wakeup_source prim_panel_wakelock;
+#endif
 /*
  *	drm_register_client - register a client notifier
  *	@nb:notifier block to callback when event happen
@@ -204,9 +215,11 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 {
 	int rc = 0;
 	struct dsi_bridge *c_bridge = to_dsi_bridge(bridge);
+	struct drm_notify_data g_notify_data;
+
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	struct drm_device *dev = bridge->dev;
 	int event = 0;
-        struct drm_notify_data g_notify_data;
 
 	/*add for thermal begin*/
 	if (dev->doze_state == DRM_BLANK_POWERDOWN) {
@@ -214,8 +227,13 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 		pr_err("%s power on from power off\n", __func__);
 	}
 	event = dev->doze_state;
-	g_notify_data.data = &event;
 	/*add for thermal end*/
+#endif
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	int event = DRM_BLANK_UNBLANK;
+#endif
+
+	g_notify_data.data = &event;
 
 	if (!bridge) {
 		DSI_ERR("Invalid params\n");
@@ -278,24 +296,57 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 	if (rc)
 		DSI_ERR("Continuous splash pipeline cleanup failed, rc=%d\n",
 									rc);
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	if (c_bridge->display->is_prim_display)
+		atomic_set(&prim_panel_is_on, true);
+#endif
 }
 
-static int dsi_bridge_get_panel_info(struct drm_bridge *bridge, char *buf)
-{
-	int rc = 0;
-	struct dsi_bridge *c_bridge = to_dsi_bridge(bridge);
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+/*
+ *  dsi_bridge_interface_enable - Panel light on interface for fingerprint
+ *  In order to improve panel light on performance when unlock device by
+ *  fingerprint, export this interface for fingerprint.Once finger touch
+ *  happened, it could light on LCD panel in advance of android resume.
+ *
+ *  @timeout: DSI bridge wait time for android resume and set panel on.
+ *            If timeout, dsi bridge will disable panel to avoid fingerprint
+ *            touch by mistake.
+ */
 
-	if (!c_bridge) {
-		DSI_ERR("Invalid params\n");
-		return rc;
+int dsi_bridge_interface_enable(int timeout)
+{
+	int ret = 0;
+
+	ret = wait_event_timeout(resume_wait_q,
+		!atomic_read(&resume_pending),
+		msecs_to_jiffies(WAIT_RESUME_TIMEOUT));
+	if (!ret) {
+		DSI_INFO("Primary fb resume timeout\n");
+		return -ETIMEDOUT;
 	}
 
-	if (c_bridge->display->name)
-		return snprintf(buf, PAGE_SIZE, c_bridge->display->name);
+	//mutex_lock(&gbridge->base.lock);
 
-	return rc;
+	if (atomic_read(&prim_panel_is_on)) {
+		//mutex_unlock(&gbridge->base.lock);
+		return 0;
+	}
+
+	__pm_stay_awake(&prim_panel_wakelock);
+	gbridge->dsi_mode.dsi_mode_flags = 0;
+	dsi_bridge_pre_enable(&gbridge->base);
+
+	if (timeout > 0)
+		schedule_delayed_work(&prim_panel_work, msecs_to_jiffies(timeout));
+	else
+		__pm_relax(&prim_panel_wakelock);
+
+	//mutex_unlock(&gbridge->base.lock);
+	return ret;
 }
-
+EXPORT_SYMBOL(dsi_bridge_interface_enable);
+#endif
 static void dsi_bridge_enable(struct drm_bridge *bridge)
 {
 	int rc = 0;
@@ -326,6 +377,9 @@ static void dsi_bridge_enable(struct drm_bridge *bridge)
 		DSI_ERR("[%d] DSI display post enabled failed, rc=%d\n",
 		       c_bridge->id, rc);
 
+	if (display)
+		display->enabled = true;
+
 	if (display && display->drm_conn) {
 		sde_connector_helper_bridge_enable(display->drm_conn);
 		if (c_bridge->dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_POMS)
@@ -349,6 +403,9 @@ static void dsi_bridge_disable(struct drm_bridge *bridge)
 	private_flags =
 		bridge->encoder->crtc->state->adjusted_mode.private_flags;
 
+	if (display)
+		display->enabled = false;
+
 	if (display && display->drm_conn) {
 		display->poms_pending =
 			private_flags & MSM_MODE_FLAG_SEAMLESS_POMS;
@@ -367,9 +424,10 @@ static void dsi_bridge_post_disable(struct drm_bridge *bridge)
 {
 	int rc = 0;
 	struct dsi_bridge *c_bridge = to_dsi_bridge(bridge);
+	struct drm_notify_data g_notify_data;
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	struct drm_device *dev = bridge->dev;
 	int event = 0;
-        struct drm_notify_data g_notify_data;
 
 	/*add for thermal begin*/
 	if (dev->doze_state == DRM_BLANK_UNBLANK) {
@@ -377,8 +435,13 @@ static void dsi_bridge_post_disable(struct drm_bridge *bridge)
 		pr_err("%s wrong doze state\n", __func__);
 	}
 	event = dev->doze_state;
-	g_notify_data.data = &event;
 	/*add for thermal end*/
+#endif
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	int event = DRM_BLANK_POWERDOWN;
+#endif
+
+	g_notify_data.data = &event;
 
 	if (!bridge) {
 		DSI_ERR("Invalid params\n");
@@ -409,9 +472,14 @@ static void dsi_bridge_post_disable(struct drm_bridge *bridge)
 	}
 	SDE_ATRACE_END("dsi_bridge_post_disable");
 
-	/*add for thermal begin*/
-	drm_notifier_call_chain(DRM_EVENT_BLANK, &g_notify_data);
-	/*add for thermal end*/
+        /*add for thermal begin*/
+        drm_notifier_call_chain(DRM_EVENT_BLANK, &g_notify_data);
+        /*add for thermal end*/
+
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	if (c_bridge->display->is_prim_display)
+		atomic_set(&prim_panel_is_on, false);
+#endif
 }
 
 static void dsi_bridge_mode_set(struct drm_bridge *bridge,
@@ -512,32 +580,16 @@ static bool dsi_bridge_mode_fixup(struct drm_bridge *bridge,
 		if ((dsi_mode.panel_mode != cur_dsi_mode.panel_mode) &&
 			(!(dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_VRR)) &&
 			(crtc_state->enable ==
-				crtc_state->crtc->state->enable)) {
+				crtc_state->crtc->state->enable))
 			dsi_mode.dsi_mode_flags |= DSI_MODE_FLAG_POMS;
-
-			SDE_EVT32(SDE_EVTLOG_FUNC_CASE1,
-				dsi_mode.timing.h_active,
-				dsi_mode.timing.v_active,
-				dsi_mode.timing.refresh_rate,
-				dsi_mode.pixel_clk_khz,
-				dsi_mode.panel_mode);
-		}
 		/* No DMS/VRR when drm pipeline is changing */
 		if (!drm_mode_equal(cur_mode, adjusted_mode) &&
 			(!(dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_VRR)) &&
 			(!(dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_POMS)) &&
 			(!(dsi_mode.dsi_mode_flags & DSI_MODE_FLAG_DYN_CLK)) &&
 			(!crtc_state->active_changed ||
-			 display->is_cont_splash_enabled)) {
+			 display->is_cont_splash_enabled))
 			dsi_mode.dsi_mode_flags |= DSI_MODE_FLAG_DMS;
-
-			SDE_EVT32(SDE_EVTLOG_FUNC_CASE2,
-				dsi_mode.timing.h_active,
-				dsi_mode.timing.v_active,
-				dsi_mode.timing.refresh_rate,
-				dsi_mode.pixel_clk_khz,
-				dsi_mode.panel_mode);
-		}
 	}
 
 	/* Reject seamless transition when active changed */
@@ -639,7 +691,6 @@ static const struct drm_bridge_funcs dsi_bridge_ops = {
 	.disable      = dsi_bridge_disable,
 	.post_disable = dsi_bridge_post_disable,
 	.mode_set     = dsi_bridge_mode_set,
-	.disp_get_panel_info = dsi_bridge_get_panel_info,
 };
 
 int dsi_conn_set_info_blob(struct drm_connector *connector,
@@ -1080,8 +1131,9 @@ int dsi_conn_post_kickoff(struct drm_connector *connector,
 	struct dsi_display_mode adj_mode;
 	struct dsi_display *display;
 	struct dsi_display_ctrl *m_ctrl, *ctrl;
-	int i, rc = 0;
+	int i, rc = 0, ctrl_version;
 	bool enable;
+	struct dsi_dyn_clk_caps *dyn_clk_caps;
 
 	if (!connector || !connector->state) {
 		DSI_ERR("invalid connector or connector state\n");
@@ -1097,14 +1149,27 @@ int dsi_conn_post_kickoff(struct drm_connector *connector,
 	c_bridge = to_dsi_bridge(encoder->bridge);
 	adj_mode = c_bridge->dsi_mode;
 	display = c_bridge->display;
+	dyn_clk_caps = &(display->panel->dyn_clk_caps);
 
 	if (adj_mode.dsi_mode_flags & DSI_MODE_FLAG_VRR) {
 		m_ctrl = &display->ctrl[display->clk_master_idx];
+		ctrl_version = m_ctrl->ctrl->version;
 		rc = dsi_ctrl_timing_db_update(m_ctrl->ctrl, false);
 		if (rc) {
 			DSI_ERR("[%s] failed to dfps update  rc=%d\n",
 				display->name, rc);
 			return -EINVAL;
+		}
+
+		if ((ctrl_version >= DSI_CTRL_VERSION_2_4) &&
+				(dyn_clk_caps->maintain_const_fps)) {
+			display_for_each_ctrl(i, display) {
+				ctrl = &display->ctrl[i];
+				rc = dsi_ctrl_wait4dynamic_refresh_done(
+						ctrl->ctrl);
+				if (rc)
+					DSI_ERR("wait4dfps refresh failed\n");
+			}
 		}
 
 		/* Update the rest of the controllers */
@@ -1160,6 +1225,7 @@ struct dsi_bridge *dsi_drm_bridge_init(struct dsi_display *display,
 	}
 
 	encoder->bridge = &bridge->base;
+
 	return bridge;
 error_free_bridge:
 	kfree(bridge);
@@ -1171,6 +1237,13 @@ void dsi_drm_bridge_cleanup(struct dsi_bridge *bridge)
 {
 	if (bridge && bridge->base.encoder)
 		bridge->base.encoder->bridge = NULL;
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	if (bridge == gbridge) {
+		atomic_set(&prim_panel_is_on, false);
+		cancel_delayed_work_sync(&prim_panel_work);
+		//wakeup_source_trash(&prim_panel_wakelock);
+	}
+#endif
 
 	kfree(bridge);
 }

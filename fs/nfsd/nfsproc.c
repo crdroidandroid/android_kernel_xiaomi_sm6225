@@ -64,6 +64,7 @@ nfsd_proc_setattr(struct svc_rqst *rqstp)
 	struct nfsd_attrstat *resp = rqstp->rq_resp;
 	struct iattr *iap = &argp->attrs;
 	struct svc_fh *fhp;
+	int		hosterr;
 	__be32 nfserr;
 
 	dprintk("nfsd: SETATTR  %s, valid=%x, size=%ld\n",
@@ -99,6 +100,12 @@ nfsd_proc_setattr(struct svc_rqst *rqstp)
 		nfserr = fh_verify(rqstp, fhp, 0, NFSD_MAY_NOP);
 		if (nfserr)
 			goto done;
+
+		hosterr = fh_want_write(fhp);
+		if (hosterr) {
+			nfserr = nfserrno(hosterr);
+			goto done;
+		}
 
 		if (delta < 0)
 			delta = -delta;
@@ -374,7 +381,7 @@ nfsd_proc_create(struct svc_rqst *rqstp)
 
 		/* Make sure the type and device matches */
 		nfserr = nfserr_exist;
-		if (inode && type != (inode->i_mode & S_IFMT))
+		if (inode && inode_wrong_type(inode, type))
 			goto out_unlock;
 	}
 

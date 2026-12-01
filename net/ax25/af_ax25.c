@@ -834,7 +834,7 @@ static int ax25_create(struct net *net, struct socket *sock, int protocol,
 	struct sock *sk;
 	ax25_cb *ax25;
 
-	if (protocol < 0 || protocol > SK_PROTOCOL_MAX)
+	if (protocol < 0 || protocol > U8_MAX)
 		return -EINVAL;
 
 	if (!net_eq(net, &init_net))
@@ -1759,11 +1759,15 @@ static int ax25_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
 	}
 
 	case SIOCGSTAMP:
+		release_sock(sk);
 		res = sock_get_timestamp(sk, argp);
+		lock_sock(sk);
 		break;
 
 	case SIOCGSTAMPNS:
+		release_sock(sk);
 		res = sock_get_timestampns(sk, argp);
+		lock_sock(sk);
 		break;
 
 	case SIOCAX25ADDUID:	/* Add a uid to the uid/call map table */

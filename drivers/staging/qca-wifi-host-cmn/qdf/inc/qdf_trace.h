@@ -54,10 +54,7 @@
  */
 #define QDF_WMI_MTRACE_CMD_ID(message_id) ((message_id) & 0x7F)
 
-#ifdef CONFIG_MCL
-#define QDF_DEFAULT_TRACE_LEVEL \
-	((1 << QDF_TRACE_LEVEL_FATAL) | (1 << QDF_TRACE_LEVEL_ERROR))
-#else
+#ifdef QDF_TRACE_PRINT_ENABLE
 #define QDF_DEFAULT_TRACE_LEVEL (1 << QDF_TRACE_LEVEL_INFO)
 #endif
 
@@ -207,6 +204,7 @@ typedef struct s_qdf_trace_data {
  * @QDF_DP_TRACE_ICMPv6_PACKET_RECORD - record ICMPv6 packet
  * @QDF_DP_TRACE_HDD_TX_TIMEOUT - HDD tx timeout
  * @QDF_DP_TRACE_HDD_SOFTAP_TX_TIMEOUT- SOFTAP HDD tx timeout
+ * @QDF_DP_TRACE_TX_CREDIT_RECORD - credit update record
  * @QDF_DP_TRACE_ULTRA_LOW_VERBOSITY - Below this is not logged for >4PPS
  * @QDF_DP_TRACE_TX_PACKET_RECORD - record 32 bytes of tx pkt at any layer
  * @QDF_DP_TRACE_RX_PACKET_RECORD - record 32 bytes of rx pkt at any layer
@@ -253,6 +251,7 @@ enum  QDF_DP_TRACE_ID {
 	QDF_DP_TRACE_ICMPv6_PACKET_RECORD,
 	QDF_DP_TRACE_HDD_TX_TIMEOUT,
 	QDF_DP_TRACE_HDD_SOFTAP_TX_TIMEOUT,
+	QDF_DP_TRACE_TX_CREDIT_RECORD,
 	QDF_DP_TRACE_ULTRA_LOW_VERBOSITY,
 	QDF_DP_TRACE_TX_PACKET_RECORD,
 	QDF_DP_TRACE_RX_PACKET_RECORD,
@@ -298,6 +297,36 @@ enum qdf_proto_dir {
 };
 
 /**
+ * QDF_CREDIT_UPDATE_SOURCE - source of credit record
+ * @QDF_TX_SCHED: Tx scheduler
+ * @QDF_TX_COMP: TX completion
+ * @QDF_TX_CREDIT_UPDATE: credit update indication
+ * @QDF_HTT_ATTACH: HTT attach
+ * @QDF_TX_HTT_MSG: HTT TX message
+ */
+enum QDF_CREDIT_UPDATE_SOURCE {
+	QDF_TX_SCHED,
+	QDF_TX_COMP,
+	QDF_TX_CREDIT_UPDATE,
+	QDF_HTT_ATTACH,
+	QDF_TX_HTT_MSG
+};
+
+/**
+ * QDF_CREDIT_OPERATION - operation on credit
+ * @QDF_CREDIT_INC: credit increment
+ * @QDF_CREDIT_DEC: credit decrement
+ * @QDF_CREDIT_ABS: Abosolute credit
+ * @QDF_OP_NA: Not applicable
+ */
+enum QDF_CREDIT_OPERATION {
+	QDF_CREDIT_INC,
+	QDF_CREDIT_DEC,
+	QDF_CREDIT_ABS,
+	QDF_OP_NA
+};
+
+/**
  * struct qdf_dp_trace_ptr_buf - pointer record buffer
  * @cookie: cookie value
  * @msdu_id: msdu_id
@@ -337,6 +366,24 @@ struct qdf_dp_trace_mgmt_buf {
 	uint8_t vdev_id;
 	uint8_t type;
 	uint8_t subtype;
+};
+
+/**
+ * struct qdf_dp_trace_credit_record - tx credit record
+ * @source: credit record source
+ * @operation: credit operation
+ * @delta: delta of credit
+ * @total_credits: total credit
+ * @g0_credit: group 0 credit
+ * @g1_credit: group 1 credit
+ */
+struct qdf_dp_trace_credit_record {
+	enum QDF_CREDIT_UPDATE_SOURCE source;
+	enum QDF_CREDIT_OPERATION operation;
+	int delta;
+	int total_credits;
+	int g0_credit;
+	int g1_credit;
 };
 
 /**
@@ -429,7 +476,7 @@ struct s_qdf_dp_trace_data {
 	uint32_t head;
 	uint32_t tail;
 	uint32_t num;
-	uint8_t proto_bitmap;
+	uint32_t proto_bitmap;
 	uint8_t no_of_record;
 	uint16_t num_records_to_dump;
 	uint16_t dump_counter;
@@ -624,11 +671,11 @@ bool qdf_dp_trace_log_pkt(uint8_t vdev_id, struct sk_buff *skb,
 
 void qdf_dp_trace_init(bool live_mode_config, uint8_t thresh,
 				uint16_t time_limit, uint8_t verbosity,
-				uint8_t proto_bitmap);
+				uint32_t proto_bitmap);
 void qdf_dp_trace_deinit(void);
 void qdf_dp_trace_spin_lock_init(void);
-void qdf_dp_trace_set_value(uint8_t proto_bitmap, uint8_t no_of_records,
-			 uint8_t verbosity);
+void qdf_dp_trace_set_value(uint32_t proto_bitmap, uint8_t no_of_records,
+			    uint8_t verbosity);
 void qdf_dp_trace_set_track(qdf_nbuf_t nbuf, enum qdf_proto_dir dir);
 void qdf_dp_trace(qdf_nbuf_t nbuf, enum QDF_DP_TRACE_ID code, uint8_t pdev_id,
 			uint8_t *data, uint8_t size, enum qdf_proto_dir dir);
@@ -753,7 +800,7 @@ void qdf_dp_trace_data_pkt(qdf_nbuf_t nbuf, uint8_t pdev_id,
 			   enum QDF_DP_TRACE_ID code, uint16_t msdu_id,
 			   enum qdf_proto_dir dir);
 
-uint8_t qdf_dp_get_proto_bitmap(void);
+uint32_t qdf_dp_get_proto_bitmap(void);
 uint8_t qdf_dp_get_verbosity(void);
 uint8_t qdf_dp_get_no_of_record(void);
 
@@ -795,6 +842,20 @@ void qdf_dp_trace_mgmt_pkt(enum QDF_DP_TRACE_ID code, uint8_t vdev_id,
 			   enum qdf_proto_subtype subtype);
 
 /**
+ * qdf_dp_trace_credit_record() - record credit update
+ * @source: source of record
+ * @operation: credit operation
+ * @delta: credit delta
+ * @total_credits: total credit
+ * @g0_credit: group 0 credit
+ * @g1_credit: group 1 credit
+ */
+void qdf_dp_trace_credit_record(enum QDF_CREDIT_UPDATE_SOURCE source,
+				enum QDF_CREDIT_OPERATION operation,
+				int delta, int total_credits,
+				int g0_credit, int g1_credit);
+
+/**
  * qdf_dp_display_mgmt_pkt() - display proto packet
  * @record: dptrace record
  * @index: index
@@ -805,6 +866,17 @@ void qdf_dp_trace_mgmt_pkt(enum QDF_DP_TRACE_ID code, uint8_t vdev_id,
  */
 void qdf_dp_display_mgmt_pkt(struct qdf_dp_trace_record_s *record,
 			     uint16_t index, uint8_t pdev_id, uint8_t info);
+
+/**
+ * qdf_dp_display_credit_record() - display credit record
+ * @record: dptrace record
+ * @index: index
+ * @pdev_id: pdev id
+ * @info: metadeta info
+ */
+void qdf_dp_display_credit_record(struct qdf_dp_trace_record_s *record,
+				  uint16_t index, uint8_t pdev_id,
+				  uint8_t info);
 
 /**
  * qdf_dp_display_event_record() - display event records
@@ -870,7 +942,7 @@ bool qdf_dp_trace_log_pkt(uint8_t vdev_id, struct sk_buff *skb,
 static inline
 void qdf_dp_trace_init(bool live_mode_config, uint8_t thresh,
 				uint16_t time_limit, uint8_t verbosity,
-				uint8_t proto_bitmap)
+				uint32_t proto_bitmap)
 {
 }
 
@@ -884,8 +956,8 @@ void qdf_dp_trace_set_track(qdf_nbuf_t nbuf, enum qdf_proto_dir dir)
 {
 }
 static inline
-void qdf_dp_trace_set_value(uint8_t proto_bitmap, uint8_t no_of_records,
-			 uint8_t verbosity)
+void qdf_dp_trace_set_value(uint32_t proto_bitmap, uint8_t no_of_records,
+			    uint8_t verbosity)
 {
 }
 
@@ -962,11 +1034,32 @@ void qdf_dp_track_noack_check(qdf_nbuf_t nbuf, enum qdf_proto_subtype *subtype)
 {
 }
 #endif
-
+#ifdef WLAN_DEBUG
 void qdf_trace_display(void);
 
 void __printf(3, 4) qdf_snprintf(char *str_buffer, unsigned int size,
 		  char *str_format, ...);
+
+#else
+static inline
+void qdf_trace_display(void)
+{
+}
+
+static inline
+int __printf(3, 4) qdf_snprintf(char *str_buffer, unsigned int size,
+				char *str_format, ...)
+{
+	va_list args;
+	int i;
+
+	va_start(args, str_format);
+	i = vsnprintf(str_buffer, size, str_format, args);
+	va_end(args);
+
+	return i;
+}
+#endif
 
 #define QDF_SNPRINTF qdf_snprintf
 
@@ -1093,8 +1186,53 @@ qdf_tso_seg_dbg_zero(struct qdf_tso_seg_elem_t *tsoseg)
 
 #endif /* TSOSEG_DEBUG */
 
+#ifdef WLAN_DEBUG
+/**
+ * qdf_trace_hex_dump() - externally called hex dump function
+ * @module: Module identifier a member of the QDF_MODULE_ID enumeration that
+ * identifies the module issuing the trace message.
+ * @level: Trace level a member of the QDF_TRACE_LEVEL enumeration indicating
+ * the severity of the condition causing the trace message to be
+ * issued. More severe conditions are more likely to be logged.
+ * @data: The base address of the buffer to be logged.
+ * @buf_len: The size of the buffer to be logged.
+ *
+ * Checks the level of severity and accordingly prints the trace messages
+ *
+ * Return:  None
+ */
 void qdf_trace_hex_dump(QDF_MODULE_ID module, QDF_TRACE_LEVEL level,
 			void *data, int buf_len);
+
+/**
+ * qdf_trace_hex_ascii_dump() - externally called hex and ascii dump function
+ * @module: Module identifier a member of the QDF_MODULE_ID enumeration that
+ * identifies the module issuing the trace message.
+ * @level: Trace level a member of the QDF_TRACE_LEVEL enumeration indicating
+ * the severity of the condition causing the trace message to be
+ * issued. More severe conditions are more likely to be logged.
+ * @data: The base address of the buffer to be logged.
+ * @buf_len: The size of the buffer to be logged.
+ *
+ * Checks the level of severity and accordingly prints the trace messages
+ *
+ * Return:  None
+ */
+void qdf_trace_hex_ascii_dump(QDF_MODULE_ID module, QDF_TRACE_LEVEL level,
+			      void *data, int buf_len);
+#else
+static inline
+void qdf_trace_hex_dump(QDF_MODULE_ID module, QDF_TRACE_LEVEL level,
+			void *data, int buf_len)
+{
+}
+
+static inline
+void qdf_trace_hex_ascii_dump(QDF_MODULE_ID module, QDF_TRACE_LEVEL level,
+			      void *data, int buf_len)
+{
+}
+#endif
 
 #define ERROR_CODE                      -1
 #define QDF_MAX_NAME_SIZE               32
@@ -1102,6 +1240,7 @@ void qdf_trace_hex_dump(QDF_MODULE_ID module, QDF_TRACE_LEVEL level,
 
 #define MAX_SUPPORTED_CATEGORY QDF_MODULE_ID_MAX
 
+#ifdef WLAN_DEBUG
 /**
  * qdf_set_pidx() - Sets the global qdf_pidx.
  * @pidx : Index of print control object assigned to the module
@@ -1119,9 +1258,22 @@ int qdf_get_pidx(void);
  * Shared print control index
  * for converged debug framework
  */
+#else
+static inline
+void qdf_set_pidx(int pidx)
+{
+}
+
+static inline
+int qdf_get_pidx(void)
+{
+	return 0;
+}
+#endif
 
 #define QDF_PRINT_IDX_SHARED -1
 
+#ifdef WLAN_DEBUG
 /**
  * QDF_PRINT_INFO() - Generic wrapper API for logging
  * @idx : Index of print control object
@@ -1142,6 +1294,14 @@ int qdf_get_pidx(void);
 void QDF_PRINT_INFO(unsigned int idx, QDF_MODULE_ID module,
 		    QDF_TRACE_LEVEL level,
 		    char *str_format, ...);
+#else
+static inline
+void QDF_PRINT_INFO(unsigned int idx, QDF_MODULE_ID module,
+		    QDF_TRACE_LEVEL level,
+		    char *str_format, ...)
+{
+}
+#endif
 
 /**
  * struct category_info  : Category information structure
@@ -1159,6 +1319,7 @@ struct category_name_info {
 	unsigned char category_name_str[QDF_MAX_NAME_SIZE];
 };
 
+#ifdef WLAN_DEBUG
 /**
  * qdf_trace_msg_cmn()- Converged logging API
  * @idx: Index of print control object assigned to the module
@@ -1181,7 +1342,16 @@ void qdf_trace_msg_cmn(unsigned int idx,
 			QDF_TRACE_LEVEL verbose,
 			const char *str_format,
 			va_list val);
-
+#else
+static inline
+void qdf_trace_msg_cmn(unsigned int idx,
+			QDF_MODULE_ID category,
+			QDF_TRACE_LEVEL verbose,
+			const char *str_format,
+			va_list val)
+{
+}
+#endif
 /**
  * struct qdf_print_ctrl: QDF Print Control structure
  *                        Statically allocated objects of print control
@@ -1210,6 +1380,7 @@ struct qdf_print_ctrl {
 	bool in_use;
 };
 
+#ifdef WLAN_DEBUG
 /**
  * qdf_print_ctrl_register() - Allocate QDF print control object, assign
  *                             pointer to category info or print control
@@ -1226,7 +1397,18 @@ int qdf_print_ctrl_register(const struct category_info *cinfo,
 			    void *custom_print_handler,
 			    void *custom_ctx,
 			    const char *pctrl_name);
+#else
+static inline
+int qdf_print_ctrl_register(const struct category_info *cinfo,
+			    void *custom_print_handler,
+			    void *custom_ctx,
+			    const char *pctrl_name)
+{
+	return 0;
+}
+#endif
 
+#ifdef WLAN_DEBUG
 /**
  * qdf_shared_print_ctrl_init() - Initialize the shared print ctrl obj with
  *                                all categories set to the default level
@@ -1342,6 +1524,69 @@ bool qdf_print_is_verbose_enabled(unsigned int idx,
  * Return : None
  */
 void qdf_print_clean_node_flag(unsigned int idx);
+#else
+static inline
+void qdf_shared_print_ctrl_init(void)
+{
+}
+
+static inline
+QDF_STATUS qdf_print_setup(void)
+{
+	return 0;
+}
+
+static inline
+QDF_STATUS qdf_print_ctrl_cleanup(unsigned int idx)
+{
+	return 0;
+}
+
+static inline
+QDF_STATUS qdf_print_set_category_verbose(unsigned int idx,
+					  QDF_MODULE_ID category,
+					  QDF_TRACE_LEVEL verbose,
+					  bool is_set)
+{
+	return 0;
+}
+
+static inline
+void qdf_log_dump_at_kernel_level(bool enable)
+{
+}
+
+static inline
+int qdf_logging_set_flush_timer(uint32_t milliseconds)
+{
+	return 0;
+}
+
+static inline
+void qdf_logging_flush_logs(void)
+{
+}
+
+static inline
+bool qdf_print_is_category_enabled(unsigned int idx,
+				   QDF_MODULE_ID category)
+{
+	return false;
+}
+
+static inline
+bool qdf_print_is_verbose_enabled(unsigned int idx,
+				  QDF_MODULE_ID category,
+				  QDF_TRACE_LEVEL verbose)
+{
+	return false;
+}
+
+static inline
+void qdf_print_clean_node_flag(unsigned int idx)
+{
+}
+#endif
 
 #ifdef DBG_LVL_MAC_FILTERING
 
@@ -1367,6 +1612,7 @@ bool qdf_print_get_node_flag(unsigned int idx);
 
 #endif
 
+#ifdef WLAN_DEBUG
 /**
  * qdf_logging_init() - Initialize msg logging functionality
  *
@@ -1382,9 +1628,21 @@ void qdf_logging_init(void);
  * Return : void
  */
 void qdf_logging_exit(void);
+#else
+static inline
+void qdf_logging_init(void)
+{
+}
+
+static inline
+void qdf_logging_exit(void)
+{
+}
+#endif
 
 #define QDF_SYMBOL_LEN __QDF_SYMBOL_LEN
 
+#ifdef WLAN_DEBUG
 /**
  * qdf_sprint_symbol() - prints the name of a symbol into a string buffer
  * @buffer: the string buffer to print into
@@ -1393,6 +1651,13 @@ void qdf_logging_exit(void);
  * Return: number of characters printed
  */
 int qdf_sprint_symbol(char *buffer, void *addr);
+#else
+static inline
+int qdf_sprint_symbol(char *buffer, void *addr)
+{
+	return sprint_symbol(buffer, (unsigned long)addr);
+}
+#endif
 
 /**
  * qdf_minidump_log() - Log memory address to be included in minidump
@@ -1404,6 +1669,16 @@ static inline
 void qdf_minidump_log(void *start_addr, size_t size, const char *name)
 {
 	__qdf_minidump_log(start_addr, size, name);
+}
+
+/**
+ * qdf_minidump_remove() - Remove memory address from minidump
+ * @addr: Start address of the memory previously added
+ */
+static inline
+void qdf_minidump_remove(void *addr)
+{
+	__qdf_minidump_remove(addr);
 }
 
 #endif /* __QDF_TRACE_H */

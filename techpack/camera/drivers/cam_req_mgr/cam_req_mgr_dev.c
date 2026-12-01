@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #include <linux/module.h>
@@ -27,7 +28,7 @@
 #include "cam_debug_util.h"
 #include "cam_common_util.h"
 
-#define CAM_REQ_MGR_EVENT_MAX 120
+#define CAM_REQ_MGR_EVENT_MAX 100
 
 static struct cam_req_mgr_device g_dev;
 struct kmem_cache *g_cam_req_mgr_timer_cachep;
@@ -138,6 +139,7 @@ static int cam_req_mgr_open(struct file *filep)
 	spin_unlock_bh(&g_dev.cam_eventq_lock);
 
 	g_dev.open_cnt++;
+	CAM_DBG(CAM_CRM, " CRM open cnt %d", g_dev.open_cnt);
 	rc = cam_mem_mgr_init();
 	if (rc) {
 		g_dev.open_cnt--;
@@ -186,11 +188,18 @@ static int cam_req_mgr_close(struct file *filep)
 	cam_req_mgr_rwsem_write_op(CAM_SUBDEV_LOCK);
 
 	mutex_lock(&g_dev.cam_lock);
-
 	if (g_dev.open_cnt <= 0) {
 		mutex_unlock(&g_dev.cam_lock);
 		cam_req_mgr_rwsem_write_op(CAM_SUBDEV_UNLOCK);
 		return -EINVAL;
+	}
+
+	g_dev.open_cnt--;
+	CAM_DBG(CAM_CRM, "CRM open_cnt %d", g_dev.open_cnt);
+
+	if (g_dev.open_cnt > 0) {
+		mutex_unlock(&g_dev.cam_lock);
+		return 0;
 	}
 
 	cam_req_mgr_handle_core_shutdown();
@@ -205,7 +214,6 @@ static int cam_req_mgr_close(struct file *filep)
 		}
 	}
 
-	g_dev.open_cnt--;
 	v4l2_fh_release(filep);
 
 	spin_lock_bh(&g_dev.cam_eventq_lock);
@@ -667,8 +675,8 @@ void cam_register_subdev_fops(struct v4l2_file_operations *fops)
 EXPORT_SYMBOL(cam_register_subdev_fops);
 
 void cam_subdev_notify_message(u32 subdev_type,
-		enum cam_subdev_message_type_t message_type,
-		uint32_t data)
+	enum cam_subdev_message_type_t message_type,
+	uint32_t data)
 {
 	struct v4l2_subdev *sd = NULL;
 	struct cam_subdev *csd = NULL;

@@ -34,6 +34,7 @@
  * Override to use async transfer
  */
 #define MIPI_DSI_MSG_ASYNC_OVERRIDE BIT(4)
+#define MIPI_DSI_MSG_CMD_DMA_SCHED BIT(5)
 
 enum dsi_panel_rotation {
 	DSI_PANEL_ROTATE_NONE = 0,
@@ -130,6 +131,7 @@ struct dsi_backlight_config {
 	u32 bl_scale_sv;
 	bool bl_inverted_dbv;
 	u32 bl_dcs_subtype;
+	bool bl_move_high_8b;
 
 	int en_gpio;
 	/* PWM params */
@@ -152,7 +154,10 @@ struct dsi_panel_reset_config {
 	u32 count;
 
 	int reset_gpio;
+	bool fts_reset_seq;
 	int disp_en_gpio;
+	int lcm_enp_gpio;
+	int lcm_enn_gpio;
 	int lcd_mode_sel_gpio;
 	u32 mode_sel_state;
 };
@@ -177,9 +182,11 @@ struct drm_panel_esd_config {
 	u8 *return_buf;
 	u8 *status_buf;
 	u32 groups;
+#ifdef CONFIG_TARGET_PROJECT_K7T
 	int esd_err_irq_gpio;
 	int esd_err_irq;
 	int esd_err_irq_flags;
+#endif
 };
 
 struct dsi_panel {
@@ -242,6 +249,10 @@ struct dsi_panel {
 	u32 dsi_refresh_flag;
 #endif
     int hbm_mode;
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+	bool dispparam_enabled;
+	int cabc_mode;
+#endif
 };
 
 static inline bool dsi_panel_ulps_feature_enabled(struct dsi_panel *panel)
@@ -362,15 +373,30 @@ void dsi_panel_ext_bridge_put(struct dsi_panel *panel);
 void dsi_panel_calc_dsi_transfer_time(struct dsi_host_common_cfg *config,
 		struct dsi_display_mode *mode, u32 frame_threshold_us);
 
-#ifdef CONFIG_TARGET_PROJECT_K7T
-int dsi_panel_set_doze_status(struct dsi_panel *panel, bool status);
-int dsi_panel_set_doze_mode(struct dsi_panel *panel, enum dsi_doze_mode_type mode);
+int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt);
+
+int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
+		u32 packet_count);
+
+int dsi_panel_create_cmd_packets(const char *data, u32 length, u32 count,
+					struct dsi_cmd_desc *cmd);
+
+void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set);
+
+void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
 
 void dsi_set_backlight_control(struct dsi_panel *panel,
 			 struct dsi_display_mode *adj_mode);
+#ifdef CONFIG_TARGET_PROJECT_K7T
+int dsi_panel_set_doze_status(struct dsi_panel *panel, bool status);
 
+int dsi_panel_set_doze_mode(struct dsi_panel *panel, enum dsi_doze_mode_type mode);
 #endif
-
 int dsi_panel_apply_hbm_mode(struct dsi_panel *panel);
+
+#ifdef CONFIG_TARGET_PROJECT_C3Q
+int dsi_panel_apply_cabc_mode(struct dsi_panel *panel);
+extern struct drm_panel *lcd_active_panel;
+#endif
 
 #endif /* _DSI_PANEL_H_ */
