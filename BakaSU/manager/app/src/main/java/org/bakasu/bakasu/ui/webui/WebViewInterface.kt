@@ -21,12 +21,8 @@ class WebViewInterface(
     private val packageRepository: InstalledPackageRepository,
     private val webUiRepository: WebUiRepository,
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val webView get() = state.webView!!
     private val modDir get() = state.modDir
-
-    private fun postToWebView(action: (android.webkit.WebView) -> Unit) {
-        mainHandler.post { state.webView?.let(action) }
-    }
 
     @JavascriptInterface
     fun exec(cmd: String): String = webUiRepository.execute(cmd).stdout
@@ -75,7 +71,9 @@ class WebViewInterface(
                     stdout,
                 )
             }, ${JSONObject.quote(stderr)}); } catch(e) { console.error(e); } })();"
-        postToWebView { it.loadUrl(jsCode) }
+        webView.post {
+            webView.loadUrl(jsCode)
+        }
     }
 
     @JavascriptInterface
@@ -103,7 +101,9 @@ class WebViewInterface(
                         data,
                     )
                 }); } catch(e) { console.error('emitData', e); } })();"
-            postToWebView { it.loadUrl(jsCode) }
+            webView.post {
+                webView.loadUrl(jsCode)
+            }
         }
 
         val process = webUiRepository.spawn(finalCommand.toString(), true)
@@ -113,7 +113,9 @@ class WebViewInterface(
             onComplete = { result ->
                 val emitExitCode =
                     "javascript: (function() { try { $callbackFunc.emit('exit', ${result.code}); } catch(e) { console.error(`emitExit error: \${e}`); } })();"
-                postToWebView { it.loadUrl(emitExitCode) }
+                webView.post {
+                    webView.loadUrl(emitExitCode)
+                }
 
                 if (result.code != 0) {
                     val emitErrCode =
@@ -122,7 +124,9 @@ class WebViewInterface(
                                 result.stderr,
                             )
                         };$callbackFunc.emit('error', err); } catch(e) { console.error('emitErr', e); } })();"
-                    postToWebView { it.loadUrl(emitErrCode) }
+                    webView.post {
+                        webView.loadUrl(emitErrCode)
+                    }
                 }
             },
         )
@@ -130,24 +134,24 @@ class WebViewInterface(
 
     @JavascriptInterface
     fun toast(msg: String) {
-        postToWebView { view ->
-            Toast.makeText(view.context, msg, Toast.LENGTH_SHORT).show()
+        webView.post {
+            Toast.makeText(webView.context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
     @JavascriptInterface
     fun fullScreen(enable: Boolean) {
-        postToWebView { view ->
-            val context = view.context
-            if (context is Activity) {
+        val context = webView.context
+        if (context is Activity) {
+            Handler(Looper.getMainLooper()).post {
                 if (enable) {
                     hideSystemUI(context.window)
                 } else {
                     showSystemUI(context.window)
                 }
             }
-            enableEdgeToEdge(enable)
         }
+        enableEdgeToEdge(enable)
     }
 
     @JavascriptInterface

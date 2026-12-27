@@ -176,6 +176,7 @@ static int fdp_nci_i2c_read(struct fdp_i2c_phy *phy, struct sk_buff **skb)
 		/* Packet that contains a length */
 		if (tmp[0] == 0 && tmp[1] == 0) {
 			phy->next_read_size = (tmp[2] << 8) + tmp[3] + 3;
+
 			/*
 			 * next_read_size is taken from the device and is used
 			 * as the i2c_master_recv() count for the next packet

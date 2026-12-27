@@ -18,6 +18,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/jiffies.h>
+#include <linux/overflow.h>
 
 #include "thermal_core.h"
 
@@ -901,7 +902,7 @@ void thermal_cooling_device_stats_update(struct thermal_cooling_device *cdev,
 {
 	struct cooling_dev_stats *stats = cdev->stats;
 
-	if (!stats)
+	if (!stats || new_state >= stats->max_states)
 		return;
 
 	spin_lock(&stats->lock);
@@ -942,7 +943,7 @@ time_in_state_ms_show(struct device *dev, struct device_attribute *attr,
 	struct thermal_cooling_device *cdev = to_cooling_device(dev);
 	struct cooling_dev_stats *stats = cdev->stats;
 	ssize_t len = 0;
-	int i;
+	int i, ret;
 
 	if (!stats)
 		return -ENODEV;
@@ -951,8 +952,13 @@ time_in_state_ms_show(struct device *dev, struct device_attribute *attr,
 	update_time_in_state(stats);
 
 	for (i = 0; i < stats->max_states; i++) {
-		len += sprintf(buf + len, "state%u\t%llu\n", i,
-			       ktime_to_ms(stats->time_in_state[i]));
+		ret = snprintf(buf + len, PAGE_SIZE - len, "state%u\t%llu\n",
+			       i, ktime_to_ms(stats->time_in_state[i]));
+		if (ret >= PAGE_SIZE - len) {
+			len = -EFBIG;
+			break;
+		}
+		len += ret;
 	}
 	spin_unlock(&stats->lock);
 
@@ -1056,18 +1062,27 @@ static void cooling_device_stats_setup(struct thermal_cooling_device *cdev)
 	const struct attribute_group *stats_attr_group = NULL;
 	struct cooling_dev_stats *stats;
 	unsigned long states;
+	size_t size, time_size, table_size;
 	int var;
 
 	if (cdev->ops->get_max_state(cdev, &states))
 		goto out;
 
-	states++; /* Total number of states is highest state + 1 */
+	if (check_add_overflow(states, 1UL, &states))
+		goto unsupported;
 
-	var = sizeof(*stats);
-	var += sizeof(*stats->time_in_state) * states;
-	var += sizeof(*stats->trans_table) * states * states;
+	/* The quadratic statistics table must fit a single kmalloc. */
+	if (check_mul_overflow((size_t)states,
+			       sizeof(*stats->time_in_state), &time_size) ||
+	    check_mul_overflow((size_t)states, (size_t)states, &table_size) ||
+	    check_mul_overflow(table_size, sizeof(*stats->trans_table),
+			       &table_size) ||
+	    check_add_overflow(sizeof(*stats), time_size, &size) ||
+	    check_add_overflow(size, table_size, &size) ||
+	    size > KMALLOC_MAX_SIZE)
+		goto unsupported;
 
-	stats = kzalloc(var, GFP_KERNEL);
+	stats = kzalloc(size, GFP_KERNEL);
 	if (!stats)
 		goto out;
 
@@ -1080,7 +1095,11 @@ static void cooling_device_stats_setup(struct thermal_cooling_device *cdev)
 	spin_lock_init(&stats->lock);
 
 	stats_attr_group = &cooling_device_stats_attr_group;
+	goto out;
 
+unsupported:
+	dev_info(&cdev->device,
+		 "Statistics disabled: cooling state table exceeds allocation limits\n");
 out:
 	/* Fill the empty slot left in cooling_device_attr_groups */
 	var = ARRAY_SIZE(cooling_device_attr_groups) - 2;
